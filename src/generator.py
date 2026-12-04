@@ -1,17 +1,26 @@
-# FILE: src/generator.py (Kannada + Indian Automobiles Test Version)
+# FILE: src/generator.py (Real Stock Video + Kanglish + Edge-TTS)
 
 import os
 import json
 import time
 import random
+import asyncio
 import requests
+import edge_tts
 from io import BytesIO
 from google import genai
 from gtts import gTTS
-from gtts.tts import gTTSError
-from moviepy.editor import AudioFileClip, ImageClip, CompositeAudioClip, concatenate_videoclips, vfx
+from moviepy.editor import (
+    AudioFileClip,
+    ImageClip,
+    VideoFileClip,
+    CompositeAudioClip,
+    CompositeVideoClip,
+    concatenate_videoclips,
+    vfx,
+)
 from moviepy.config import change_settings
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
 from pydub import AudioSegment
 
@@ -21,102 +30,130 @@ FONT_FILE = KANNADA_FONT if KANNADA_FONT.exists() else (ASSETS_PATH / "fonts/ari
 BACKGROUND_MUSIC_PATH = ASSETS_PATH / "music/bg_music.mp3"
 FALLBACK_THUMBNAIL_FONT = ImageFont.load_default()
 YOUR_NAME = "Auto Kannada"
-
-TTS_MAX_ATTEMPTS = 5
-TTS_BACKOFF_SECONDS = 5
-TTS_MIN_GAP_SECONDS = 2
-_last_tts_request = 0.0
+EDGE_VOICE = "kn-IN-GaganNeural"
 
 if os.name == 'posix':
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 
-def get_stock_image(query, video_type):
-    """Searches for a relevant automobile image on Pixabay or Pexels."""
+def download_stock_video(query, video_type, save_path):
+    """Downloads a moving stock video clip from Pixabay or Pexels."""
     pixabay_key = os.getenv("PIXABAY_API_KEY")
     pexels_api_key = os.getenv("PEXELS_API_KEY")
 
     if pixabay_key:
-        orientation = 'horizontal' if video_type == 'long' else 'vertical'
         try:
             params = {
                 "key": pixabay_key,
                 "q": query,
-                "image_type": "photo",
-                "orientation": orientation,
-                "per_page": 3,
+                "per_page": 5,
                 "safesearch": "true",
             }
-            response = requests.get("https://pixabay.com/api/", params=params, timeout=15)
-            response.raise_for_status()
-            data = response.json()
-            if data.get("hits"):
-                image_url = data["hits"][0]["largeImageURL"]
-                image_response = requests.get(image_url, timeout=15)
-                image_response.raise_for_status()
-                return Image.open(BytesIO(image_response.content)).convert("RGBA")
+            resp = requests.get("https://pixabay.com/api/videos/", params=params, timeout=15)
+            resp.raise_for_status()
+            hits = resp.json().get("hits", [])
+            if hits:
+                videos = random.choice(hits[:3]).get("videos", {})
+                vid_url = (videos.get("medium") or videos.get("small") or {}).get("url")
+                if vid_url:
+                    vid_resp = requests.get(vid_url, timeout=30)
+                    vid_resp.raise_for_status()
+                    with open(save_path, "wb") as f:
+                        f.write(vid_resp.content)
+                    print(f"🎞️ Downloaded Pixabay video for '{query}'")
+                    return True
         except Exception as e:
-            print(f"⚠️ Pixabay fetch warning for '{query}': {e}")
+            print(f"⚠️ Pixabay video warning for '{query}': {e}")
 
     if pexels_api_key:
         orientation = 'landscape' if video_type == 'long' else 'portrait'
         try:
             headers = {"Authorization": pexels_api_key}
-            params = {"query": query, "per_page": 1, "orientation": orientation}
-            response = requests.get("https://api.pexels.com/v1/search", headers=headers, params=params, timeout=15)
-            response.raise_for_status()
-            data = response.json()
-            if data.get('photos'):
-                image_url = data['photos'][0]['src']['large2x']
-                image_response = requests.get(image_url, timeout=15)
-                image_response.raise_for_status()
-                return Image.open(BytesIO(image_response.content)).convert("RGBA")
+            params = {"query": query, "per_page": 5, "orientation": orientation}
+            resp = requests.get("https://api.pexels.com/videos/search", headers=headers, params=params, timeout=15)
+            resp.raise_for_status()
+            videos = resp.json().get("videos", [])
+            if videos:
+                files = random.choice(videos[:3]).get("video_files", [])
+                hd_files = [f for f in files if f.get("width", 0) >= 720] or files
+                if hd_files:
+                    vid_url = hd_files[0]["link"]
+                    vid_resp = requests.get(vid_url, timeout=30)
+                    vid_resp.raise_for_status()
+                    with open(save_path, "wb") as f:
+                        f.write(vid_resp.content)
+                    print(f"🎞️ Downloaded Pexels video for '{query}'")
+                    return True
         except Exception as e:
-            print(f"⚠️ Pexels fetch warning for '{query}': {e}")
+            print(f"⚠️ Pexels video warning for '{query}': {e}")
 
-    print("⚠️ No stock image fetched. Using solid color background.")
+    return False
+
+
+def get_stock_image(query, video_type):
+    """Fallback static stock photo if no video clip is found."""
+    pixabay_key = os.getenv("PIXABAY_API_KEY")
+    pexels_api_key = os.getenv("PEXELS_API_KEY")
+
+    if pixabay_key:
+        try:
+            orientation = 'horizontal' if video_type == 'long' else 'vertical'
+            params = {"key": pixabay_key, "q": query, "image_type": "photo", "orientation": orientation, "per_page": 3}
+            resp = requests.get("https://pixabay.com/api/", params=params, timeout=15)
+            resp.raise_for_status()
+            hits = resp.json().get("hits", [])
+            if hits:
+                img_resp = requests.get(hits[0]["largeImageURL"], timeout=15)
+                img_resp.raise_for_status()
+                return Image.open(BytesIO(img_resp.content)).convert("RGBA")
+        except Exception as e:
+            print(f"⚠️ Pixabay photo warning: {e}")
+
+    if pexels_api_key:
+        try:
+            orientation = 'landscape' if video_type == 'long' else 'portrait'
+            headers = {"Authorization": pexels_api_key}
+            params = {"query": query, "per_page": 1, "orientation": orientation}
+            resp = requests.get("https://api.pexels.com/v1/search", headers=headers, params=params, timeout=15)
+            resp.raise_for_status()
+            photos = resp.json().get('photos', [])
+            if photos:
+                img_resp = requests.get(photos[0]['src']['large2x'], timeout=15)
+                img_resp.raise_for_status()
+                return Image.open(BytesIO(img_resp.content)).convert("RGBA")
+        except Exception as e:
+            print(f"⚠️ Pexels photo warning: {e}")
+
     return None
 
 
-def _throttle_tts():
-    global _last_tts_request
-    elapsed = time.monotonic() - _last_tts_request
-    if elapsed < TTS_MIN_GAP_SECONDS:
-        time.sleep(TTS_MIN_GAP_SECONDS - elapsed)
-    _last_tts_request = time.monotonic()
+async def _edge_tts_save(text, mp3_path):
+    communicate = edge_tts.Communicate(text, EDGE_VOICE)
+    await communicate.save(mp3_path)
 
 
 def text_to_speech(text, output_path):
-    """Converts Kannada script to speech using gTTS."""
-    print("🎤 Converting Kannada script to speech...")
+    """Generates natural Kannada+English neural voice with gTTS fallback."""
+    print("🎤 Generating natural Kannada+English voiceover...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
 
-    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
-        try:
-            _throttle_tts()
-            tts = gTTS(text=text, lang='kn', slow=False)
-            tts.save(temp_mp3_path)
+    try:
+        asyncio.run(_edge_tts_save(text, temp_mp3_path))
+        if os.path.getsize(temp_mp3_path) < 1024:
+            raise RuntimeError("Empty Edge-TTS output")
+    except Exception as e:
+        print(f"⚠️ Edge-TTS fallback to gTTS ({e})")
+        tts = gTTS(text=text, lang='kn', slow=False)
+        tts.save(temp_mp3_path)
 
-            if os.path.getsize(temp_mp3_path) < 1024:
-                raise gTTSError("gTTS wrote an empty or truncated audio file.")
-
-            audio = AudioSegment.from_mp3(temp_mp3_path)
-            audio.export(wav_path, format="wav", codec="pcm_s16le")
-            os.remove(temp_mp3_path)
-            return Path(wav_path)
-        except Exception as e:
-            if os.path.exists(temp_mp3_path):
-                os.remove(temp_mp3_path)
-            if attempt == TTS_MAX_ATTEMPTS:
-                raise
-            delay = TTS_BACKOFF_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
-            time.sleep(delay)
+    audio = AudioSegment.from_mp3(temp_mp3_path)
+    audio.export(wav_path, format="wav", codec="pcm_s16le")
+    os.remove(temp_mp3_path)
+    return Path(wav_path)
 
 
 def generate_curriculum(previous_titles=None):
-    """Generates an Indian Automobile topic plan in Kannada."""
-    print("🤖 Generating Indian Automobile content plan in Kannada...")
     client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
     history = ""
     if previous_titles:
@@ -124,160 +161,161 @@ def generate_curriculum(previous_titles=None):
         history = f"Already covered:\n{formatted}\nGenerate fresh topics.\n"
 
     prompt = f"""
-    You are an Indian automobile YouTube creator for a Kannada channel called '{YOUR_NAME}'.
+    You are a popular Karnataka automobile YouTuber for '{YOUR_NAME}'.
     {history}
-    Generate 10 engaging YouTube video topics about Indian automobiles (cars, SUVs, EVs, bikes, mileage tips, safety ratings, Tata, Mahindra, Maruti Suzuki, Hyundai, Royal Enfield, Ola/Ather).
-    Write every "title" in natural conversational Kannada script (keeping brand/model names or terms like EV, SUV, kmpl clear).
+    Generate 10 catchy YouTube video topics about Indian cars, SUVs, EVs, bikes, mileage, and road reviews.
+    Write every "title" in natural local Kannada mixed with everyday English auto words (Kanglish style, e.g., "Tata Nexon vs Brezza: ಯಾವುದು Best Family Car?").
 
-    Respond with ONLY a valid JSON object containing a key "lessons" which is a list of 10 objects.
-    Each object must have keys: "chapter" (1), "part" (1 to 10), "title" (in Kannada), "status" ("pending"), and "youtube_id" (null).
+    Respond with ONLY valid JSON containing "lessons": a list of 10 objects with keys:
+    "chapter" (1), "part" (1 to 10), "title", "status" ("pending"), "youtube_id" (null).
     """
     response = client.models.generate_content(model='gemini-3.5-flash-lite', contents=prompt)
-    json_string = response.text.strip().replace("```json", "").replace("```", "")
-    return json.loads(json_string)
+    return json.loads(response.text.strip().replace("```json", "").replace("```", ""))
 
 
 def generate_lesson_content(lesson_title):
-    """Generates Kannada slides, script, and English image search queries."""
-    print(f"🤖 Generating Kannada content for: '{lesson_title}'...")
+    print(f"🤖 Generating local Kannada+English script for: '{lesson_title}'...")
     client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
     prompt = f"""
-    You are creating a video for the Kannada Indian Automobile YouTube channel '{YOUR_NAME}'.
+    You are a charismatic, friendly Karnataka automobile YouTuber on '{YOUR_NAME}'.
     Topic: '{lesson_title}'.
 
-    Write in natural, engaging spoken Kannada (ಕನ್ನಡ) suitable for car and bike enthusiasts in Karnataka.
-    Keep common terms like EV, SUV, kmpl, price, mileage simple and clear.
+    STYLE RULES (VERY IMPORTANT):
+    - Write like a real local Bengaluru/Karnataka YouTuber talking to friends—casual, energetic, and natural!
+    - Mix local Kannada slang/spoken style with everyday English words (keep English words like Mileage, Price, Engine, Comfort, City traffic, Highway, EV, Best, Guys in English letters so it feels authentic and modern).
+    - Example tone: "ನಮಸ್ಕಾರ guys! ಇವತ್ತು ನಾವು ನೋಡ್ತಿರೋದು India-ದ best mileage cars. City traffic ಅಲ್ಲಿ petrol price ನೋಡಿದ್ರೆ ತಲೆ ತಿರುಗುತ್ತೆ, ಅದಕ್ಕೆ ಈ cars ನಿಮಗೆ ತುಂಬಾ helpful ಆಗುತ್ತೆ!"
+    - Keep each slide's "content" to 2 short, punchy spoken sentences (so it fits cleanly as bottom subtitles).
 
     Return ONLY valid JSON with three keys:
-    1. "long_form_slides": A list of 5 to 6 slide objects. Each object must have:
-       - "title": Short slide heading in Kannada.
-       - "content": 2 to 3 natural spoken sentences in Kannada for narration and slide display.
-       - "image_query": A short 2-4 word English search query for stock photos (e.g., "modern suv road", "electric car charging", "motorcycle highway").
-    2. "short_form_highlight": A punchy 1-2 sentence Kannada summary for a YouTube Short.
-    3. "hashtags": 5 space-separated hashtags (mix of English and Kannada auto tags).
+    1. "long_form_slides": A list of 5 to 6 scene objects. Each object must have:
+       - "title": Short 2-4 word scene tag (Kannada + English mix).
+       - "content": 2 short, punchy spoken sentences in local Kannada + English mix.
+       - "image_query": A 2-3 word English stock video query (e.g., "car driving highway", "suv mountain road", "electric car charging", "car interior dashboard", "motorcycle riding").
+    2. "short_form_highlight": A 1-2 sentence energetic Kannada + English hook for a YouTube Short.
+    3. "hashtags": 5 space-separated hashtags.
     """
     response = client.models.generate_content(model='gemini-3.5-flash-lite', contents=prompt)
-    json_string = response.text.strip().replace("```json", "").replace("```", "")
-    return json.loads(json_string)
+    return json.loads(response.text.strip().replace("```json", "").replace("```", ""))
+
+
+def _wrap_text(draw, text, font, max_width):
+    words = text.split()
+    lines = []
+    current = ""
+    for word in words:
+        test = f"{current} {word}".strip()
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if bbox[2] - bbox[0] <= max_width:
+            current = test
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
 
 
 def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title=None, slide_number=0, total_slides=0):
     output_dir.mkdir(exist_ok=True, parents=True)
     is_thumbnail = thumbnail_title is not None
-
     width, height = (1920, 1080) if video_type == 'long' else (1080, 1920)
     title = thumbnail_title if is_thumbnail else slide_content.get("title", "")
-    search_query = "indian car highway" if is_thumbnail else (slide_content.get("image_query") or "modern car")
-    bg_image = get_stock_image(search_query, video_type)
+    search_query = "sports car highway" if is_thumbnail else (slide_content.get("image_query") or "car driving")
+    prefix = "thumbnail" if is_thumbnail else f"slide_{slide_number:02d}"
 
-    if not bg_image:
-        bg_image = Image.new('RGBA', (width, height), color=(12, 17, 29))
-    bg_image = bg_image.resize((width, height)).filter(ImageFilter.GaussianBlur(5))
-    darken_layer = Image.new('RGBA', bg_image.size, (0, 0, 0, 150))
-    final_bg = Image.alpha_composite(bg_image, darken_layer).convert("RGB")
+    has_video = False
+    if not is_thumbnail:
+        bg_video_path = output_dir / f"{prefix}_bg.mp4"
+        has_video = download_stock_video(search_query, video_type, bg_video_path)
 
-    if is_thumbnail and video_type == 'long':
-        w, h = final_bg.size
-        if h > w:
-            final_bg = final_bg.transpose(Image.ROTATE_270).resize((1920, 1080))
+    if has_video:
+        canvas = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    else:
+        bg_img = get_stock_image(search_query, video_type)
+        if bg_img:
+            canvas = bg_img.resize((width, height))
+            darken = Image.new('RGBA', (width, height), (0, 0, 0, 90))
+            canvas = Image.alpha_composite(canvas, darken)
+        else:
+            canvas = Image.new('RGBA', (width, height), (15, 20, 32, 255))
 
-    draw = ImageDraw.Draw(final_bg)
+    draw = ImageDraw.Draw(canvas)
 
     try:
-        title_font = ImageFont.truetype(str(FONT_FILE), 72 if video_type == 'long' else 82)
-        content_font = ImageFont.truetype(str(FONT_FILE), 42 if video_type == 'long' else 50)
-        footer_font = ImageFont.truetype(str(FONT_FILE), 25 if video_type == 'long' else 32)
+        title_font = ImageFont.truetype(str(FONT_FILE), 44 if video_type == 'long' else 52)
+        caption_font = ImageFont.truetype(str(FONT_FILE), 42 if video_type == 'long' else 48)
     except IOError:
-        title_font = content_font = footer_font = FALLBACK_THUMBNAIL_FONT
+        title_font = caption_font = FALLBACK_THUMBNAIL_FONT
 
-    if not is_thumbnail:
-        header_height = int(height * 0.18)
-        draw.rectangle([0, 0, width, header_height], fill=(25, 40, 65, 200))
-
-        words = title.split()
-        title_lines = []
-        current_line = ""
-        for word in words:
-            test_line = f"{current_line} {word}".strip()
-            bbox = draw.textbbox((0, 0), test_line, font=title_font)
-            if bbox[2] - bbox[0] < width * 0.9:
-                current_line = test_line
-            else:
-                title_lines.append(current_line)
-                current_line = word
-        title_lines.append(current_line)
-
-        line_height = title_font.getbbox("A")[3] + 15
-        y_text = (header_height - len(title_lines) * line_height) / 2
-
-        for line in title_lines:
+    if is_thumbnail:
+        lines = _wrap_text(draw, title, title_font, width * 0.85)
+        line_h = title_font.getbbox("A")[3] + 20
+        y = (height - len(lines) * line_h) / 2
+        for line in lines:
             bbox = draw.textbbox((0, 0), line, font=title_font)
             x = (width - (bbox[2] - bbox[0])) / 2
-            draw.text((x, y_text), line, font=title_font, fill=(255, 255, 255))
-            y_text += line_height
+            draw.text((x, y), line, font=title_font, fill=(255, 255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
+            y += line_h
+        out_path = output_dir / f"{prefix}.png"
+        canvas.convert("RGB").save(out_path)
+        return str(out_path)
 
-        content = slide_content.get("content", "")
-        words = content.split()
-        lines = []
-        current_line = ""
-        for word in words:
-            test_line = f"{current_line} {word}".strip()
-            if draw.textbbox((0, 0), test_line, font=content_font)[2] < width * 0.85:
-                current_line = test_line
-            else:
-                lines.append(current_line)
-                current_line = word
-        lines.append(current_line)
+    # Top-left topic badge
+    badge_text = f" {YOUR_NAME}  |  {title} "
+    bbox = draw.textbbox((0, 0), badge_text, font=title_font)
+    badge_w = min(bbox[2] - bbox[0] + 40, width - 80)
+    badge_h = (bbox[3] - bbox[1]) + 28
+    draw.rounded_rectangle([40, 40, 40 + badge_w, 40 + badge_h], radius=16, fill=(15, 23, 42, 200))
+    draw.text((60, 52), badge_text, font=title_font, fill=(255, 215, 0, 255))
 
-        line_height = content_font.getbbox("A")[3] + 20
-        total_text_height = len(lines) * line_height
-        y_text = (height - total_text_height) / 2 if len(content.split()) < 10 else header_height + 100
+    # Bottom subtitle/caption bar
+    content = slide_content.get("content", "")
+    lines = _wrap_text(draw, content, caption_font, width * 0.86)
+    line_h = caption_font.getbbox("A")[3] + 16
+    box_h = len(lines) * line_h + 50
+    box_top = height - box_h - (50 if video_type == 'long' else 180)
+    draw.rounded_rectangle([60, box_top, width - 60, box_top + box_h], radius=20, fill=(0, 0, 0, 185))
 
-        for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=content_font)
-            x = (width - (bbox[2] - bbox[0])) / 2
-            draw.text((x, y_text), line, font=content_font, fill=(230, 230, 230))
-            y_text += line_height
-
-        footer_height = int(height * 0.06)
-        draw.rectangle([0, height - footer_height, width, height], fill=(25, 40, 65, 200))
-        draw.text((40, height - footer_height + 12), YOUR_NAME, font=footer_font, fill=(180, 180, 180))
-
-        if total_slides > 0:
-            slide_num_text = f"Slide {slide_number} / {total_slides}"
-            bbox = draw.textbbox((0, 0), slide_num_text, font=footer_font)
-            draw.text((width - bbox[2] - 40, height - footer_height + 12), slide_num_text, font=footer_font, fill=(180, 180, 180))
-    else:
-        bbox = draw.textbbox((0, 0), title, font=title_font)
+    y = box_top + 25
+    for line in lines:
+        bbox = draw.textbbox((0, 0), line, font=caption_font)
         x = (width - (bbox[2] - bbox[0])) / 2
-        y = (height - (bbox[3] - bbox[1])) / 2
-        draw.text((x, y), title, font=title_font, fill=(255, 255, 255), stroke_width=2, stroke_fill="black")
+        draw.text((x, y), line, font=caption_font, fill=(255, 255, 255, 255))
+        y += line_h
 
-    file_prefix = "thumbnail" if is_thumbnail else f"slide_{slide_number:02d}"
-    path = output_dir / f"{file_prefix}.png"
-    final_bg.save(path)
-    return str(path)
+    out_path = output_dir / f"{prefix}.png"
+    canvas.save(out_path)
+    return str(out_path)
 
 
 def create_video(slide_paths, audio_paths, output_path, video_type):
-    print(f"🎬 Creating {video_type} video...")
-    if not slide_paths or not audio_paths or len(slide_paths) != len(audio_paths):
-        raise ValueError("Mismatch between slides and audio clips.")
+    print(f"🎬 Creating {video_type} video with moving footage...")
+    width, height = (1920, 1080) if video_type == 'long' else (1080, 1920)
+    clips = []
 
-    image_clips = []
     for img_path, audio_path in zip(slide_paths, audio_paths):
         audio_clip = AudioFileClip(str(audio_path))
-        duration = audio_clip.duration + 0.5
-        img_clip = (
-            ImageClip(img_path)
-            .set_duration(duration)
-            .set_audio(audio_clip)
-            .fadein(0.5)
-            .fadeout(0.5)
-        )
-        image_clips.append(img_clip)
+        duration = audio_clip.duration + 0.4
+        bg_video_path = Path(img_path).with_name(Path(img_path).stem + "_bg.mp4")
 
-    final_video = concatenate_videoclips(image_clips, method="compose")
+        if bg_video_path.exists():
+            vid = VideoFileClip(str(bg_video_path)).without_audio()
+            w, h = vid.size
+            scale = max(width / w, height / h)
+            vid = vid.resize(scale).crop(x_center=(w * scale) / 2, y_center=(h * scale) / 2, width=width, height=height)
+            if vid.duration < duration:
+                vid = vid.fx(vfx.loop, duration=duration)
+            else:
+                vid = vid.subclip(0, duration)
+            overlay = ImageClip(img_path).set_duration(duration)
+            scene = CompositeVideoClip([vid, overlay]).set_audio(audio_clip)
+        else:
+            scene = ImageClip(img_path).set_duration(duration).set_audio(audio_clip)
+
+        clips.append(scene)
+
+    final_video = concatenate_videoclips(clips, method="compose")
 
     if BACKGROUND_MUSIC_PATH.exists():
         bg_music = AudioFileClip(str(BACKGROUND_MUSIC_PATH)).volumex(0.05)
