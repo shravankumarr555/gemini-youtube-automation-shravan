@@ -1,15 +1,14 @@
-# FILE: src/generator.py (Real Stock Video + Kanglish + Edge-TTS)
+# FILE: src/generator.py (Moving Video + Normalized gTTS + Mixed Kannada/English Fonts)
 
 import os
 import json
 import time
 import random
-import asyncio
 import requests
-import edge_tts
 from io import BytesIO
 from google import genai
 from gtts import gTTS
+from gtts.tts import gTTSError
 from moviepy.editor import (
     AudioFileClip,
     ImageClip,
@@ -25,12 +24,17 @@ from pathlib import Path
 from pydub import AudioSegment
 
 ASSETS_PATH = Path("assets")
-KANNADA_FONT = ASSETS_PATH / "fonts/kannada.ttf"
-FONT_FILE = KANNADA_FONT if KANNADA_FONT.exists() else (ASSETS_PATH / "fonts/arial.ttf")
+KANNADA_FONT_PATH = ASSETS_PATH / "fonts/kannada.ttf"
+ENGLISH_FONT_PATH = ASSETS_PATH / "fonts/english.ttf"
+FALLBACK_FONT_PATH = ASSETS_PATH / "fonts/arial.ttf"
 BACKGROUND_MUSIC_PATH = ASSETS_PATH / "music/bg_music.mp3"
 FALLBACK_THUMBNAIL_FONT = ImageFont.load_default()
 YOUR_NAME = "Auto Kannada"
-EDGE_VOICE = "kn-IN-GaganNeural"
+
+TTS_MAX_ATTEMPTS = 5
+TTS_BACKOFF_SECONDS = 5
+TTS_MIN_GAP_SECONDS = 2
+_last_tts_request = 0.0
 
 if os.name == 'posix':
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
@@ -43,12 +47,7 @@ def download_stock_video(query, video_type, save_path):
 
     if pixabay_key:
         try:
-            params = {
-                "key": pixabay_key,
-                "q": query,
-                "per_page": 5,
-                "safesearch": "true",
-            }
+            params = {"key": pixabay_key, "q": query, "per_page": 5, "safesearch": "true"}
             resp = requests.get("https://pixabay.com/api/videos/", params=params, timeout=15)
             resp.raise_for_status()
             hits = resp.json().get("hits", [])
@@ -77,8 +76,7 @@ def download_stock_video(query, video_type, save_path):
                 files = random.choice(videos[:3]).get("video_files", [])
                 hd_files = [f for f in files if f.get("width", 0) >= 720] or files
                 if hd_files:
-                    vid_url = hd_files[0]["link"]
-                    vid_resp = requests.get(vid_url, timeout=30)
+                    vid_resp = requests.get(hd_files[0]["link"], timeout=30)
                     vid_resp.raise_for_status()
                     with open(save_path, "wb") as f:
                         f.write(vid_resp.content)
@@ -127,30 +125,40 @@ def get_stock_image(query, video_type):
     return None
 
 
-async def _edge_tts_save(text, mp3_path):
-    communicate = edge_tts.Communicate(text, EDGE_VOICE)
-    await communicate.save(mp3_path)
+def _throttle_tts():
+    global _last_tts_request
+    elapsed = time.monotonic() - _last_tts_request
+    if elapsed < TTS_MIN_GAP_SECONDS:
+        time.sleep(TTS_MIN_GAP_SECONDS - elapsed)
+    _last_tts_request = time.monotonic()
 
 
 def text_to_speech(text, output_path):
-    """Generates natural Kannada+English neural voice with gTTS fallback."""
-    print("🎤 Generating natural Kannada+English voiceover...")
+    """Converts Kannada+English script to clear, volume-normalized speech via gTTS."""
+    print("🎤 Generating loud, clear Kannada voiceover...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
 
-    try:
-        asyncio.run(_edge_tts_save(text, temp_mp3_path))
-        if os.path.getsize(temp_mp3_path) < 1024:
-            raise RuntimeError("Empty Edge-TTS output")
-    except Exception as e:
-        print(f"⚠️ Edge-TTS fallback to gTTS ({e})")
-        tts = gTTS(text=text, lang='kn', slow=False)
-        tts.save(temp_mp3_path)
+    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
+        try:
+            _throttle_tts()
+            tts = gTTS(text=text, lang='kn', slow=False)
+            tts.save(temp_mp3_path)
 
-    audio = AudioSegment.from_mp3(temp_mp3_path)
-    audio.export(wav_path, format="wav", codec="pcm_s16le")
-    os.remove(temp_mp3_path)
-    return Path(wav_path)
+            if os.path.getsize(temp_mp3_path) < 1024:
+                raise gTTSError("Empty audio file")
+
+            audio = AudioSegment.from_mp3(temp_mp3_path)
+            audio = audio.normalize()
+            audio.export(wav_path, format="wav", codec="pcm_s16le")
+            os.remove(temp_mp3_path)
+            return Path(wav_path)
+        except Exception as e:
+            if os.path.exists(temp_mp3_path):
+                os.remove(temp_mp3_path)
+            if attempt == TTS_MAX_ATTEMPTS:
+                raise
+            time.sleep(TTS_BACKOFF_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2))
 
 
 def generate_curriculum(previous_titles=None):
@@ -164,7 +172,7 @@ def generate_curriculum(previous_titles=None):
     You are a popular Karnataka automobile YouTuber for '{YOUR_NAME}'.
     {history}
     Generate 10 catchy YouTube video topics about Indian cars, SUVs, EVs, bikes, mileage, and road reviews.
-    Write every "title" in natural local Kannada mixed with everyday English auto words (Kanglish style, e.g., "Tata Nexon vs Brezza: ಯಾವುದು Best Family Car?").
+    Write every "title" in natural local Kannada mixed with everyday English auto words (e.g., "Tata Nexon vs Brezza: ಯಾವುದು Best Family Car?").
 
     Respond with ONLY valid JSON containing "lessons": a list of 10 objects with keys:
     "chapter" (1), "part" (1 to 10), "title", "status" ("pending"), "youtube_id" (null).
@@ -180,11 +188,10 @@ def generate_lesson_content(lesson_title):
     You are a charismatic, friendly Karnataka automobile YouTuber on '{YOUR_NAME}'.
     Topic: '{lesson_title}'.
 
-    STYLE RULES (VERY IMPORTANT):
+    STYLE RULES:
     - Write like a real local Bengaluru/Karnataka YouTuber talking to friends—casual, energetic, and natural!
-    - Mix local Kannada slang/spoken style with everyday English words (keep English words like Mileage, Price, Engine, Comfort, City traffic, Highway, EV, Best, Guys in English letters so it feels authentic and modern).
-    - Example tone: "ನಮಸ್ಕಾರ guys! ಇವತ್ತು ನಾವು ನೋಡ್ತಿರೋದು India-ದ best mileage cars. City traffic ಅಲ್ಲಿ petrol price ನೋಡಿದ್ರೆ ತಲೆ ತಿರುಗುತ್ತೆ, ಅದಕ್ಕೆ ಈ cars ನಿಮಗೆ ತುಂಬಾ helpful ಆಗುತ್ತೆ!"
-    - Keep each slide's "content" to 2 short, punchy spoken sentences (so it fits cleanly as bottom subtitles).
+    - Mix local Kannada spoken style with everyday English words (keep words like Mileage, Price, Engine, Comfort, City traffic, Highway, EV, Best, Guys in English).
+    - Keep each slide's "content" to 2 short, punchy spoken sentences so it fits cleanly as bottom subtitles.
 
     Return ONLY valid JSON with three keys:
     1. "long_form_slides": A list of 5 to 6 scene objects. Each object must have:
@@ -198,22 +205,60 @@ def generate_lesson_content(lesson_title):
     return json.loads(response.text.strip().replace("```json", "").replace("```", ""))
 
 
-def _wrap_text(draw, text, font, max_width):
-    words = text.split()
+def _load_fonts(size):
+    kn_path = KANNADA_FONT_PATH if KANNADA_FONT_PATH.exists() else FALLBACK_FONT_PATH
+    en_path = ENGLISH_FONT_PATH if ENGLISH_FONT_PATH.exists() else FALLBACK_FONT_PATH
+    try:
+        kn_font = ImageFont.truetype(str(kn_path), size)
+    except IOError:
+        kn_font = FALLBACK_THUMBNAIL_FONT
+    try:
+        en_font = ImageFont.truetype(str(en_path), size)
+    except IOError:
+        en_font = FALLBACK_THUMBNAIL_FONT
+    return kn_font, en_font
+
+
+def _is_kannada(word):
+    return any('\u0c80' <= ch <= '\u0cff' for ch in word)
+
+
+def _measure_mixed_line(draw, words, kn_font, en_font):
+    total_w = 0
+    space_w = draw.textbbox((0, 0), " ", font=en_font)[2]
+    for i, w in enumerate(words):
+        font = kn_font if _is_kannada(w) else en_font
+        bbox = draw.textbbox((0, 0), w, font=font)
+        total_w += (bbox[2] - bbox[0])
+        if i < len(words) - 1:
+            total_w += space_w
+    return total_w
+
+
+def _wrap_mixed_text(draw, text, kn_font, en_font, max_width):
     lines = []
-    current = ""
-    for word in words:
-        test = f"{current} {word}".strip()
-        bbox = draw.textbbox((0, 0), test, font=font)
-        if bbox[2] - bbox[0] <= max_width:
+    current = []
+    for word in text.split():
+        test = current + [word]
+        if _measure_mixed_line(draw, test, kn_font, en_font) <= max_width:
             current = test
         else:
             if current:
                 lines.append(current)
-            current = word
+            current = [word]
     if current:
         lines.append(current)
     return lines
+
+
+def _draw_mixed_line(draw, words, x, y, kn_font, en_font, fill, stroke_width=0, stroke_fill=None):
+    space_w = draw.textbbox((0, 0), " ", font=en_font)[2]
+    cursor_x = x
+    for w in words:
+        font = kn_font if _is_kannada(w) else en_font
+        bbox = draw.textbbox((0, 0), w, font=font)
+        draw.text((cursor_x, y), w, font=font, fill=fill, stroke_width=stroke_width, stroke_fill=stroke_fill)
+        cursor_x += (bbox[2] - bbox[0]) + space_w
 
 
 def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title=None, slide_number=0, total_slides=0):
@@ -235,53 +280,44 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
         bg_img = get_stock_image(search_query, video_type)
         if bg_img:
             canvas = bg_img.resize((width, height))
-            darken = Image.new('RGBA', (width, height), (0, 0, 0, 90))
-            canvas = Image.alpha_composite(canvas, darken)
+            canvas = Image.alpha_composite(canvas, Image.new('RGBA', (width, height), (0, 0, 0, 90)))
         else:
             canvas = Image.new('RGBA', (width, height), (15, 20, 32, 255))
 
     draw = ImageDraw.Draw(canvas)
-
-    try:
-        title_font = ImageFont.truetype(str(FONT_FILE), 44 if video_type == 'long' else 52)
-        caption_font = ImageFont.truetype(str(FONT_FILE), 42 if video_type == 'long' else 48)
-    except IOError:
-        title_font = caption_font = FALLBACK_THUMBNAIL_FONT
+    title_kn, title_en = _load_fonts(42 if video_type == 'long' else 48)
+    cap_kn, cap_en = _load_fonts(40 if video_type == 'long' else 46)
 
     if is_thumbnail:
-        lines = _wrap_text(draw, title, title_font, width * 0.85)
-        line_h = title_font.getbbox("A")[3] + 20
+        lines = _wrap_mixed_text(draw, title, title_kn, title_en, width * 0.85)
+        line_h = 65
         y = (height - len(lines) * line_h) / 2
-        for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=title_font)
-            x = (width - (bbox[2] - bbox[0])) / 2
-            draw.text((x, y), line, font=title_font, fill=(255, 255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
+        for words in lines:
+            w = _measure_mixed_line(draw, words, title_kn, title_en)
+            _draw_mixed_line(draw, words, (width - w) / 2, y, title_kn, title_en, (255, 255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
             y += line_h
         out_path = output_dir / f"{prefix}.png"
         canvas.convert("RGB").save(out_path)
         return str(out_path)
 
     # Top-left topic badge
-    badge_text = f" {YOUR_NAME}  |  {title} "
-    bbox = draw.textbbox((0, 0), badge_text, font=title_font)
-    badge_w = min(bbox[2] - bbox[0] + 40, width - 80)
-    badge_h = (bbox[3] - bbox[1]) + 28
-    draw.rounded_rectangle([40, 40, 40 + badge_w, 40 + badge_h], radius=16, fill=(15, 23, 42, 200))
-    draw.text((60, 52), badge_text, font=title_font, fill=(255, 215, 0, 255))
+    badge_words = f"{YOUR_NAME} | {title}".split()
+    badge_w = min(_measure_mixed_line(draw, badge_words, title_kn, title_en) + 50, width - 80)
+    draw.rounded_rectangle([40, 40, 40 + badge_w, 115], radius=16, fill=(15, 23, 42, 205))
+    _draw_mixed_line(draw, badge_words, 65, 55, title_kn, title_en, (255, 215, 0, 255))
 
     # Bottom subtitle/caption bar
     content = slide_content.get("content", "")
-    lines = _wrap_text(draw, content, caption_font, width * 0.86)
-    line_h = caption_font.getbbox("A")[3] + 16
-    box_h = len(lines) * line_h + 50
+    lines = _wrap_mixed_text(draw, content, cap_kn, cap_en, width * 0.86)
+    line_h = 62
+    box_h = len(lines) * line_h + 45
     box_top = height - box_h - (50 if video_type == 'long' else 180)
-    draw.rounded_rectangle([60, box_top, width - 60, box_top + box_h], radius=20, fill=(0, 0, 0, 185))
+    draw.rounded_rectangle([60, box_top, width - 60, box_top + box_h], radius=20, fill=(0, 0, 0, 190))
 
-    y = box_top + 25
-    for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=caption_font)
-        x = (width - (bbox[2] - bbox[0])) / 2
-        draw.text((x, y), line, font=caption_font, fill=(255, 255, 255, 255))
+    y = box_top + 22
+    for words in lines:
+        w = _measure_mixed_line(draw, words, cap_kn, cap_en)
+        _draw_mixed_line(draw, words, (width - w) / 2, y, cap_kn, cap_en, (255, 255, 255, 255))
         y += line_h
 
     out_path = output_dir / f"{prefix}.png"
@@ -318,12 +354,12 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
     final_video = concatenate_videoclips(clips, method="compose")
 
     if BACKGROUND_MUSIC_PATH.exists():
-        bg_music = AudioFileClip(str(BACKGROUND_MUSIC_PATH)).volumex(0.05)
+        bg_music = AudioFileClip(str(BACKGROUND_MUSIC_PATH)).volumex(0.02)
         if bg_music.duration < final_video.duration:
             bg_music = bg_music.fx(vfx.loop, duration=final_video.duration)
         else:
             bg_music = bg_music.subclip(0, final_video.duration)
-        final_video = final_video.set_audio(CompositeAudioClip([final_video.audio.volumex(1.2), bg_music]))
+        final_video = final_video.set_audio(CompositeAudioClip([final_video.audio.volumex(1.4), bg_music]))
 
     final_video.write_videofile(
         str(output_path),
