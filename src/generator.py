@@ -31,27 +31,50 @@ if os.name == 'posix':
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 
-def get_pexels_image(query, video_type):
-    """Searches for a relevant automobile image on Pexels."""
+def get_stock_image(query, video_type):
+    """Searches for a relevant automobile image on Pixabay or Pexels."""
+    pixabay_key = os.getenv("PIXABAY_API_KEY")
     pexels_api_key = os.getenv("PEXELS_API_KEY")
-    if not pexels_api_key:
-        print("⚠️ PEXELS_API_KEY not found. Using solid color background.")
-        return None
 
-    orientation = 'landscape' if video_type == 'long' else 'portrait'
-    try:
-        headers = {"Authorization": pexels_api_key}
-        params = {"query": query, "per_page": 1, "orientation": orientation}
-        response = requests.get("https://api.pexels.com/v1/search", headers=headers, params=params, timeout=15)
-        response.raise_for_status()
-        data = response.json()
-        if data.get('photos'):
-            image_url = data['photos'][0]['src']['large2x']
-            image_response = requests.get(image_url, timeout=15)
-            image_response.raise_for_status()
-            return Image.open(BytesIO(image_response.content)).convert("RGBA")
-    except Exception as e:
-        print(f"⚠️ Pexels fetch warning for '{query}': {e}")
+    if pixabay_key:
+        orientation = 'horizontal' if video_type == 'long' else 'vertical'
+        try:
+            params = {
+                "key": pixabay_key,
+                "q": query,
+                "image_type": "photo",
+                "orientation": orientation,
+                "per_page": 3,
+                "safesearch": "true",
+            }
+            response = requests.get("https://pixabay.com/api/", params=params, timeout=15)
+            response.raise_for_status()
+            data = response.json()
+            if data.get("hits"):
+                image_url = data["hits"][0]["largeImageURL"]
+                image_response = requests.get(image_url, timeout=15)
+                image_response.raise_for_status()
+                return Image.open(BytesIO(image_response.content)).convert("RGBA")
+        except Exception as e:
+            print(f"⚠️ Pixabay fetch warning for '{query}': {e}")
+
+    if pexels_api_key:
+        orientation = 'landscape' if video_type == 'long' else 'portrait'
+        try:
+            headers = {"Authorization": pexels_api_key}
+            params = {"query": query, "per_page": 1, "orientation": orientation}
+            response = requests.get("https://api.pexels.com/v1/search", headers=headers, params=params, timeout=15)
+            response.raise_for_status()
+            data = response.json()
+            if data.get('photos'):
+                image_url = data['photos'][0]['src']['large2x']
+                image_response = requests.get(image_url, timeout=15)
+                image_response.raise_for_status()
+                return Image.open(BytesIO(image_response.content)).convert("RGBA")
+        except Exception as e:
+            print(f"⚠️ Pexels fetch warning for '{query}': {e}")
+
+    print("⚠️ No stock image fetched. Using solid color background.")
     return None
 
 
@@ -109,7 +132,7 @@ def generate_curriculum(previous_titles=None):
     Respond with ONLY a valid JSON object containing a key "lessons" which is a list of 10 objects.
     Each object must have keys: "chapter" (1), "part" (1 to 10), "title" (in Kannada), "status" ("pending"), and "youtube_id" (null).
     """
-    response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+    response = client.models.generate_content(model='gemini-3.5-flash-lite', contents=prompt)
     json_string = response.text.strip().replace("```json", "").replace("```", "")
     return json.loads(json_string)
 
@@ -129,11 +152,11 @@ def generate_lesson_content(lesson_title):
     1. "long_form_slides": A list of 5 to 6 slide objects. Each object must have:
        - "title": Short slide heading in Kannada.
        - "content": 2 to 3 natural spoken sentences in Kannada for narration and slide display.
-       - "image_query": A short 2-4 word English search query for Pexels stock photos (e.g., "modern suv road", "electric car charging", "motorcycle highway").
+       - "image_query": A short 2-4 word English search query for stock photos (e.g., "modern suv road", "electric car charging", "motorcycle highway").
     2. "short_form_highlight": A punchy 1-2 sentence Kannada summary for a YouTube Short.
     3. "hashtags": 5 space-separated hashtags (mix of English and Kannada auto tags).
     """
-    response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+    response = client.models.generate_content(model='gemini-3.5-flash-lite', contents=prompt)
     json_string = response.text.strip().replace("```json", "").replace("```", "")
     return json.loads(json_string)
 
@@ -145,7 +168,7 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
     width, height = (1920, 1080) if video_type == 'long' else (1080, 1920)
     title = thumbnail_title if is_thumbnail else slide_content.get("title", "")
     search_query = "indian car highway" if is_thumbnail else (slide_content.get("image_query") or "modern car")
-    bg_image = get_pexels_image(search_query, video_type)
+    bg_image = get_stock_image(search_query, video_type)
 
     if not bg_image:
         bg_image = Image.new('RGBA', (width, height), color=(12, 17, 29))
