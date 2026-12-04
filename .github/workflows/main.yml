@@ -25,15 +25,20 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
-      - name: 📦 Install dependencies and Kannada fonts
+      - name: 📦 Install dependencies and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick ffmpeg fonts-noto-core
+          sudo apt-get install -y imagemagick ffmpeg fonts-noto-core fonts-lohit-knda fonts-dejavu-core
           mkdir -p assets/fonts
-          KANNADA_FONT=$(find /usr/share/fonts -iname "*Kannada*Regular*.ttf" | head -n 1)
+          KANNADA_FONT=$(find /usr/share/fonts -iname "*kannada*.ttf" | head -n 1)
           if [ -n "$KANNADA_FONT" ]; then
             cp "$KANNADA_FONT" assets/fonts/kannada.ttf
             echo "✅ Copied Kannada font: $KANNADA_FONT"
+          fi
+          ENGLISH_FONT=$(find /usr/share/fonts -iname "DejaVuSans-Bold.ttf" | head -n 1)
+          if [ -n "$ENGLISH_FONT" ]; then
+            cp "$ENGLISH_FONT" assets/fonts/english.ttf
+            echo "✅ Copied English font: $ENGLISH_FONT"
           fi
           POLICY_FILE=$(find /etc -name "policy.xml" 2>/dev/null | grep -i "ImageMagick" | head -n 1)
           if [ -z "$POLICY_FILE" ]; then
@@ -45,7 +50,6 @@ jobs:
 
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install edge-tts
           echo "✅ Dependencies installed."
 
       - name: 🚀 Run Pipeline (Test Mode)
