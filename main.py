@@ -3,7 +3,6 @@ import re
 import sys
 import json
 import datetime
-import time
 import traceback
 from pathlib import Path
 from src.generator import (
@@ -12,7 +11,6 @@ from src.generator import (
     text_to_speech,
     generate_visuals,
     create_video,
-    YOUR_NAME
 )
 from src.uploader import upload_to_youtube
 
@@ -24,13 +22,13 @@ TEST_MODE = os.getenv("TEST_MODE", "true").lower() == "true"
 
 def get_content_plan():
     if TEST_MODE:
-        print("🧪 TEST MODE: Generating fresh Kannada Indian Automobile test topic...")
+        print("🧪 TEST MODE: Running TVS vs Ather Kannada Documentary Test...")
         return {
             "lessons": [
                 {
                     "chapter": 1,
                     "part": 1,
-                    "title": "ಭಾರತದ ಟಾಪ್ 5 ಮೈಲೇಜ್ ಕಾರುಗಳು 2026",
+                    "title": "Electric Scooter ತಗೊಳ್ಳೋ ಮುಂಚೆ ಈ Video ನೋಡಿ! | TVS vs Ather Kannada",
                     "status": "pending",
                     "youtube_id": None
                 }
@@ -61,28 +59,14 @@ def produce_lesson_videos(lesson):
 
     lesson_content = generate_lesson_content(lesson['title'])
 
-    intro_slide = {
-        "title": lesson['title'],
-        "content": f"{YOUR_NAME} ಕನ್ನಡ ಆಟೋಮೊಬೈಲ್ ಚಾನೆಲ್‌ಗೆ ಸ್ವಾಗತ",
-        "image_query": "indian highway car driving"
-    }
-    outro_slide = {
-        "title": "ಧನ್ಯವಾದಗಳು!",
-        "content": "ಹೆಚ್ಚಿನ ಆಟೋಮೊಬೈಲ್ ಮಾಹಿತಿಗಾಗಿ ಲೈಕ್, ಶೇರ್ ಮತ್ತು ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಮಾಡಿ!",
-        "image_query": "modern car showroom"
-    }
-    all_slides = [intro_slide] + lesson_content['long_form_slides'] + [outro_slide]
+    # Jump straight into the 0:00 documentary hook (no robotic intro/outro)
+    all_slides = lesson_content['long_form_slides']
+    slide_scripts = [s['content'] for s in all_slides]
 
-    slide_scripts = [
-        f"ನಮಸ್ಕಾರ, {YOUR_NAME} ಚಾನೆಲ್‌ಗೆ ಸ್ವಾಗತ. ಇಂದಿನ ವಿಷಯ: {lesson['title']}.",
-        *[s['content'] for s in lesson_content['long_form_slides']],
-        "ಈ ವಿಡಿಯೋ ಇಷ್ಟವಾದರೆ ಲೈಕ್ ಮಾಡಿ ಮತ್ತು ನಮ್ಮ ಚಾನೆಲ್‌ಗೆ ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಆಗಿ. ಧನ್ಯವಾದಗಳು!"
+    slide_audio_paths = [
+        text_to_speech(script, OUTPUT_DIR / f"audio_slide_{i+1}_{unique_id}.mp3")
+        for i, script in enumerate(slide_scripts)
     ]
-
-    slide_audio_paths = []
-    for i, script in enumerate(slide_scripts):
-        audio_path = OUTPUT_DIR / f"audio_slide_{i+1}_{unique_id}.mp3"
-        slide_audio_paths.append(text_to_speech(script, audio_path))
 
     slide_dir = OUTPUT_DIR / f"slides_long_{unique_id}"
     slide_paths = [
@@ -110,9 +94,9 @@ def produce_lesson_videos(lesson):
 
     short_slide_dir = OUTPUT_DIR / f"slides_short_{unique_id}"
     short_slide_content = {
-        "title": "ಕ್ವಿಕ್ ಆಟೋ ಟಿಪ್!",
+        "title": "TVS vs Ather",
         "content": lesson_content['short_form_highlight'],
-        "image_query": "sports car india road"
+        "image_query": "electric scooter city"
     }
     short_slide_path = generate_visuals(
         output_dir=short_slide_dir,
@@ -129,20 +113,19 @@ def produce_lesson_videos(lesson):
         print(f"🧪 TEST MODE: Skipped YouTube upload. Videos saved to {OUTPUT_DIR}")
         return "TEST_MODE_OK"
 
-    hashtags = lesson_content.get("hashtags", "#KannadaAuto #IndianCars #Automobile")
+    hashtags = lesson_content.get("hashtags", "#KannadaAuto #ElectricScooter #TVSvAther")
     long_desc = f"{lesson['title']}\n\n{hashtags}"
-    long_video_id = upload_to_youtube(
+    return upload_to_youtube(
         long_video_path,
         lesson['title'],
         long_desc,
-        "Kannada,Indian Cars,Automobile,Auto News",
+        "Kannada,TVS iQube,Ather,Electric Scooter,Auto Kannada",
         long_thumb_path
     )
-    return long_video_id
 
 
 def main():
-    print("🚀 Starting Kannada Automobile Video Generator")
+    print("🚀 Starting Kannada Automobile Documentary Generator")
     try:
         OUTPUT_DIR.mkdir(exist_ok=True)
         plan = get_content_plan()
