@@ -33,16 +33,13 @@ jobs:
           KANNADA_FONT=$(find /usr/share/fonts -iname "*kannada*.ttf" | head -n 1)
           if [ -n "$KANNADA_FONT" ]; then
             cp "$KANNADA_FONT" assets/fonts/kannada.ttf
-            echo "✅ Copied Kannada font: $KANNADA_FONT"
           fi
           ENGLISH_FONT=$(find /usr/share/fonts -iname "DejaVuSans-Bold.ttf" | head -n 1)
           if [ -n "$ENGLISH_FONT" ]; then
             cp "$ENGLISH_FONT" assets/fonts/english.ttf
-            echo "✅ Copied English font: $ENGLISH_FONT"
           fi
           POLICY_FILE=$(find /etc -name "policy.xml" 2>/dev/null | grep -i "ImageMagick" | head -n 1)
           if [ -z "$POLICY_FILE" ]; then
-            echo "❌ CRITICAL: Could not find ImageMagick's policy.xml file!"
             exit 1
           fi
           sudo sed -i 's/<policy domain="resource" name="width" value=".*"\/>/<policy domain="resource" name="width" value="16384"\/>/' "$POLICY_FILE"
@@ -50,7 +47,7 @@ jobs:
 
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          echo "✅ Dependencies installed."
+          pip install edge-tts
 
       - name: 🚀 Run Pipeline (Test Mode)
         id: production-run
