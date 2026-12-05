@@ -22,7 +22,7 @@ TEST_MODE = os.getenv("TEST_MODE", "true").lower() == "true"
 
 def get_content_plan():
     if TEST_MODE:
-        print("🧪 TEST MODE: Running TVS vs Ather Kannada Documentary Test...")
+        print("🧪 TEST MODE: Running TVS vs Ather Kannada Animated Documentary Test...")
         return {
             "lessons": [
                 {
@@ -58,11 +58,10 @@ def produce_lesson_videos(lesson):
     unique_id = f"{datetime.datetime.now().strftime('%Y%m%d')}_{chapter_safe}_{part_safe}"
 
     lesson_content = generate_lesson_content(lesson['title'])
-
-    # Jump straight into the 0:00 documentary hook (no robotic intro/outro)
     all_slides = lesson_content['long_form_slides']
-    slide_scripts = [s['content'] for s in all_slides]
 
+    # Use phonetic Kannada 'narration' for smooth voice, 'content' for on-screen captions
+    slide_scripts = [s.get('narration') or s['content'] for s in all_slides]
     slide_audio_paths = [
         text_to_speech(script, OUTPUT_DIR / f"audio_slide_{i+1}_{unique_id}.mp3")
         for i, script in enumerate(slide_scripts)
@@ -89,14 +88,14 @@ def produce_lesson_videos(lesson):
         thumbnail_title=lesson['title']
     )
 
-    short_script = f"{lesson_content['short_form_highlight']} ಪೂರ್ತಿ ವಿಡಿಯೋ ಲಿಂಕ್ ಡಿಸ್ಕ್ರಿಪ್ಷನ್‌ನಲ್ಲಿದೆ."
+    short_script = lesson_content.get('short_form_narration') or lesson_content['short_form_highlight']
     short_audio_path = text_to_speech(short_script, OUTPUT_DIR / f"short_audio_{unique_id}.mp3")
 
     short_slide_dir = OUTPUT_DIR / f"slides_short_{unique_id}"
     short_slide_content = {
         "title": "TVS vs Ather",
         "content": lesson_content['short_form_highlight'],
-        "image_query": "electric scooter city"
+        "scene_prompt": "Two electric scooters side by side on a modern Indian city street, dramatic lighting"
     }
     short_slide_path = generate_visuals(
         output_dir=short_slide_dir,
